@@ -210,6 +210,7 @@ set(sdrbase_SOURCES
     dsp/dv/dvangel61hc.cpp
     dsp/dv/dvopus.cpp
     dsp/dv/dvframe.cpp
+    dsp/dv/dvtrunking.cpp
     dsp/dv/vocoscodec.cpp
 
     dtv/dtvapps.cpp
@@ -524,6 +525,7 @@ set(sdrbase_HEADERS
     dsp/dv/dvangel61hc.h
     dsp/dv/dvopus.h
     dsp/dv/dvframe.h
+    dsp/dv/dvtrunking.h
     dsp/dv/vocoscodec.h
     dsp/dv/dvangel61tables.h
 

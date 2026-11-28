@@ -91,6 +91,8 @@ public:
     //! Trunking: the network status broadcast gives the WACN and system ID (valid when true)
     bool getNetworkStatus(uint32_t& wacn, uint16_t& sysid) const;
     int getTsbkCount() const { return m_tsbkCount; }
+    //! Trunking events (grants, identity, patches) decoded since the last call
+    void takeTrunkingEvents(std::vector<DSDP25Trunking::Event>& events) { m_trunking.takeEvents(events); }
 
     /** A text message received as packet data (TIA-102.BAAA packet data unit, IPv4/UDP inside) */
     struct TextMessage

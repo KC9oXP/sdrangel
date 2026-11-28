@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.          //
 ///////////////////////////////////////////////////////////////////////////////////
 
+#include <algorithm>
 #include <cstdio>
 
 #include "dsp/dv/dvp25.h"
@@ -39,7 +40,78 @@ void DSDP25Trunking::setIdentifier(int iden, int channelType, bool tdmaType, uin
     id.m_slots = tdmaType ? slotsOfType[channelType & 0xF] : 1;
 }
 
+double DSDP25Trunking::channelFrequency(int channel, int& slot, bool& tdma) const
+{
+    const Identifier& id = m_identifiers[(channel >> 12) & 0xF];
+    const int number = channel & 0xFFF;
+    slot = 0;
+    tdma = false;
+
+    if (!id.m_valid) {
+        return 0.0;
+    }
+
+    if (id.m_slots > 1)
+    {
+        tdma = true;
+        slot = number % id.m_slots + 1;
+        return id.m_baseHz + id.m_spacingHz * (number / id.m_slots);
+    }
+
+    return id.m_baseHz + id.m_spacingHz * number;
+}
+
+void DSDP25Trunking::addEvent(const Event& event)
+{
+    if (m_events.size() >= m_maxEvents) {
+        m_events.erase(m_events.begin());
+    }
+
+    m_events.push_back(event);
+}
+
+void DSDP25Trunking::addGrant(Event::Kind kind, int channel, uint32_t talkgroup, uint32_t source, bool group, int serviceOptions)
+{
+    Event e;
+    e.m_kind = kind;
+    e.m_channel = channel;
+    e.m_frequencyHz = channelFrequency(channel, e.m_slot, e.m_tdma);
+    e.m_talkgroup = talkgroup;
+    e.m_source = source;
+    e.m_group = group;
+
+    // Service options (TIA-102.AABC 6.3.1): emergency, protected (encrypted), duplex, packet, priority
+    if (serviceOptions >= 0)
+    {
+        e.m_emergency = (serviceOptions & 0x80) != 0;
+        e.m_encrypted = (serviceOptions & 0x40) != 0;
+        e.m_priority = serviceOptions & 0x07;
+    }
+
+    e.m_wacn = m_wacn;
+    e.m_sysid = m_networkValid ? m_sysid : -1;
+    e.m_rfss = m_rfss;
+    e.m_site = m_site;
+    e.m_nac = m_colourCode;
+    addEvent(e);
+}
+
+void DSDP25Trunking::setEventsText(size_t first, const std::string& text)
+{
+    for (size_t i = first; i < m_events.size(); i++) {
+        m_events[i].m_text = text;
+    }
+}
+
 std::string DSDP25Trunking::parseTSBK(const uint8_t *b, bool& grant)
+{
+    const size_t firstEvent = m_events.size();
+    std::string text = parseTSBKText(b, grant);
+    setEventsText(std::min(firstEvent, m_events.size()), text);
+    return text;
+}
+
+std::string DSDP25Trunking::parseTSBKText(const uint8_t *b, bool& grant)
 {
     int opcode = b[0] & 0x3F;
     int mfid = b[1];
@@ -47,13 +119,53 @@ std::string DSDP25Trunking::parseTSBK(const uint8_t *b, bool& grant)
     char text[96];
     grant = false;
 
+    auto channel = [&](int hi, int lo) { return ((int) b[hi] << 8) | b[lo]; };
+    auto u24 = [&](int i) { return ((uint32_t) b[i] << 16) | ((uint32_t) b[i + 1] << 8) | b[i + 2]; };
+
+    if (mfid == 0x90)
+    {
+        // Motorola: group regroup (patch, supergroup) messages (OP25 tk_p25, SDRTrunk MotorolaOpcode)
+        switch (opcode)
+        {
+        case 0x00: // group regroup add: supergroup, up to three talkgroups
+        case 0x01: // group regroup delete
+        {
+            Event e;
+            e.m_kind = opcode == 0x00 ? Event::PatchAdd : Event::PatchDelete;
+            e.m_talkgroup = (uint32_t) channel(2, 3);
+            e.m_members[0] = (uint32_t) channel(4, 5);
+            e.m_members[1] = (uint32_t) channel(6, 7);
+            e.m_members[2] = (uint32_t) channel(8, 9);
+            addEvent(e);
+            snprintf(text, sizeof(text), "MOT_GRG_%s SG %u TG %u %u %u", opcode == 0x00 ? "ADD" : "DEL", e.m_talkgroup, e.m_members[0], e.m_members[1], e.m_members[2]);
+            return text;
+        }
+        case 0x02: // group regroup channel grant: options, channel, supergroup, source
+            addGrant(Event::Grant, channel(3, 4), (uint32_t) channel(5, 6), u24(7), true, b[2]);
+            snprintf(text, sizeof(text), "MOT_GRG_CH_GRANT SG %u from %u %s", channel(5, 6), u24(7), channelText(channel(3, 4)).c_str());
+            grant = true;
+            return text;
+        case 0x03: // group regroup channel grant update: channel, supergroup twice
+            addGrant(Event::GrantUpdate, channel(2, 3), (uint32_t) channel(4, 5), 0, true, -1);
+
+            if (channel(2, 3) != channel(6, 7)) {
+                addGrant(Event::GrantUpdate, channel(6, 7), (uint32_t) channel(8, 9), 0, true, -1);
+            }
+
+            snprintf(text, sizeof(text), "MOT_GRG_CH_GRANT_UPDT SG %u %s", channel(4, 5), channelText(channel(2, 3)).c_str());
+            grant = true;
+            return text;
+        default:
+            break;
+        }
+    }
+
     if (mfid != 0)
     {
         snprintf(text, sizeof(text), "MFID %02X op %02X", mfid, opcode);
         return text;
     }
 
-    auto channel = [&](int hi, int lo) { return ((int) b[hi] << 8) | b[lo]; };
     // The 64 argument bits as bit fields, bit 63 first (TIA-102.AABC layouts)
     auto field = [&](int msb, int nbBits) -> uint32_t {
         uint64_t args = 0;
@@ -68,9 +180,16 @@ std::string DSDP25Trunking::parseTSBK(const uint8_t *b, bool& grant)
     switch (opcode)
     {
     case 0x00: // group voice channel grant: options, channel, group, source
+        addGrant(Event::Grant, channel(3, 4), (uint32_t) channel(5, 6), u24(7), true, b[2]);
         snprintf(text, sizeof(text), "%s TG %u from %u %s", name, channel(5, 6), ((uint32_t) b[7] << 16) | ((uint32_t) b[8] << 8) | b[9], channelText(channel(3, 4)).c_str());
         break;
     case 0x02: // group voice channel grant update: channel, group twice
+        addGrant(Event::GrantUpdate, channel(2, 3), (uint32_t) channel(4, 5), 0, true, -1);
+
+        if ((channel(2, 3) != channel(6, 7)) || (channel(4, 5) != channel(8, 9))) {
+            addGrant(Event::GrantUpdate, channel(6, 7), (uint32_t) channel(8, 9), 0, true, -1);
+        }
+
         if (channel(2, 3) == channel(6, 7)) {
             snprintf(text, sizeof(text), "%s TG %u %s", name, channel(4, 5), channelText(channel(2, 3)).c_str());
         } else {
@@ -78,9 +197,11 @@ std::string DSDP25Trunking::parseTSBK(const uint8_t *b, bool& grant)
         }
         break;
     case 0x03: // explicit update: options, reserved, tx channel, rx channel, group (TIA-102.AABC; OP25)
+        addGrant(Event::GrantUpdate, channel(4, 5), (uint32_t) channel(8, 9), 0, true, b[2]);
         snprintf(text, sizeof(text), "%s TG %u %s", name, channel(8, 9), channelText(channel(4, 5)).c_str());
         break;
     case 0x04: // unit to unit grant: channel, target, source
+        addGrant(Event::Grant, channel(2, 3), u24(4), u24(7), false, -1);
         snprintf(text, sizeof(text), "%s unit %u from %u %s", name, ((uint32_t) b[4] << 16) | ((uint32_t) b[5] << 8) | b[6],
             ((uint32_t) b[7] << 16) | ((uint32_t) b[8] << 8) | b[9], channelText(channel(2, 3)).c_str());
         break;
@@ -98,12 +219,30 @@ std::string DSDP25Trunking::parseTSBK(const uint8_t *b, bool& grant)
         m_sysid = (uint16_t) (((b[3] & 0x0F) << 8) | b[4]);
         m_rfss = b[5];
         m_site = b[6];
+        {
+            Event e;
+            e.m_kind = Event::SiteStatus;
+            e.m_sysid = m_sysid;
+            e.m_rfss = m_rfss;
+            e.m_site = m_site;
+            e.m_wacn = m_wacn;
+            e.m_nac = m_colourCode;
+            addEvent(e);
+        }
         snprintf(text, sizeof(text), "%s SYS %03X RFSS %d site %d cc %s", name, m_sysid, m_rfss, m_site, channelText(channel(7, 8)).c_str());
         break;
     case 0x3B: // network status: LRA, WACN, system ID, channel, services
         m_wacn = ((uint32_t) b[3] << 12) | ((uint32_t) b[4] << 4) | (b[5] >> 4);
         m_sysid = (uint16_t) (((b[5] & 0x0F) << 8) | b[6]);
         m_networkValid = true;
+        {
+            Event e;
+            e.m_kind = Event::NetworkStatus;
+            e.m_wacn = m_wacn;
+            e.m_sysid = m_sysid;
+            e.m_nac = m_colourCode;
+            addEvent(e);
+        }
         snprintf(text, sizeof(text), "%s WACN %05X SYS %03X", name, m_wacn, m_sysid);
         break;
     case 0x3C: // adjacent status: LRA, system ID, RFSS, site, channel
@@ -175,6 +314,14 @@ int DSDP25Trunking::mcoLength(const uint8_t *m, int remaining)
 
 std::string DSDP25Trunking::parseMCO(const uint8_t *m, int len, bool& grant)
 {
+    const size_t firstEvent = m_events.size();
+    std::string text = parseMCOText(m, len, grant);
+    setEventsText(std::min(firstEvent, m_events.size()), text);
+    return text;
+}
+
+std::string DSDP25Trunking::parseMCOText(const uint8_t *m, int len, bool& grant)
+{
     const int op = m[0];
     char text[160];
     grant = false;
@@ -244,6 +391,7 @@ std::string DSDP25Trunking::parseMCO(const uint8_t *m, int len, bool& grant)
 
             if ((ch != 0) || (group != 0))
             {
+                addGrant(Event::GrantUpdate, ch, group, 0, true, m[1 + 5 * i]);
                 snprintf(text, sizeof(text), " TG %u %s", group, channelText(ch).c_str());
                 s += text;
             }
@@ -258,6 +406,7 @@ std::string DSDP25Trunking::parseMCO(const uint8_t *m, int len, bool& grant)
 
         for (int i = 0; i < 2; i++)
         {
+            addGrant(Event::GrantUpdate, (int) u16(2 + 7 * i), u16(6 + 7 * i), 0, true, m[1 + 7 * i]);
             snprintf(text, sizeof(text), " TG %u %s", u16(6 + 7 * i), channelText((int) u16(2 + 7 * i)).c_str());
             s += text;
         }
@@ -266,10 +415,12 @@ std::string DSDP25Trunking::parseMCO(const uint8_t *m, int len, bool& grant)
         return s;
     }
     case 0xC0: // group voice channel grant, explicit: options, tx and rx channels, group, source
+        addGrant(Event::Grant, (int) u16(2), u16(6), u24(8), true, m[1]);
         snprintf(text, sizeof(text), "GRP_V_CH_GRANT TG %u from %u %s", u16(6), u24(8), channelText((int) u16(2)).c_str());
         grant = true;
         break;
     case 0xC3: // group voice channel grant update, explicit: options, tx and rx channels, group
+        addGrant(Event::GrantUpdate, (int) u16(2), u16(6), 0, true, m[1]);
         snprintf(text, sizeof(text), "GRP_V_CH_GRANT_UPDT TG %u %s", u16(6), channelText((int) u16(2)).c_str());
         grant = true;
         break;
@@ -295,6 +446,16 @@ std::string DSDP25Trunking::parseMCO(const uint8_t *m, int len, bool& grant)
         m_sysid = (uint16_t) (((m[2] & 0x0F) << 8) | m[3]);
         m_rfss = m[4];
         m_site = m[5];
+        {
+            Event e;
+            e.m_kind = Event::SiteStatus;
+            e.m_sysid = m_sysid;
+            e.m_rfss = m_rfss;
+            e.m_site = m_site;
+            e.m_wacn = m_wacn;
+            e.m_nac = m_colourCode;
+            addEvent(e);
+        }
         snprintf(text, sizeof(text), "RFSS_STS_BCST SYS %03X RFSS %d site %d cc %s", m_sysid, m_rfss, m_site, channelText((int) u16(6)).c_str());
         break;
     case 0xFB: // network status, explicit: LRA, WACN, system, tx and rx channels, services, colour code
@@ -302,6 +463,14 @@ std::string DSDP25Trunking::parseMCO(const uint8_t *m, int len, bool& grant)
         m_sysid = (uint16_t) (((m[4] & 0x0F) << 8) | m[5]);
         m_colourCode = ((m[11] & 0x0F) << 8) | m[12];
         m_networkValid = true;
+        {
+            Event e;
+            e.m_kind = Event::NetworkStatus;
+            e.m_wacn = m_wacn;
+            e.m_sysid = m_sysid;
+            e.m_nac = m_colourCode;
+            addEvent(e);
+        }
         snprintf(text, sizeof(text), "NET_STS_BCST WACN %05X SYS %03X NAC %03X", m_wacn, m_sysid, m_colourCode);
         break;
     case 0xFC: // adjacent status, explicit: LRA, flags and system, RFSS, site, tx and rx channels

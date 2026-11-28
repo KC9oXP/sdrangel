@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<playlist version="4">
+  <!-- SAFE-T sample -->
+  <alias color="-16776961" group="Elkhart County" name="ECSO Dispatch" list="SAFE-T" iconName="Police">
+    <id type="talkgroup" value="10208" protocol="APCO25"/>
+    <id type="priority" priority="1"/>
+    <id type="record"/>
+  </alias>
+  <alias group="Elkhart County" name="Fire D1 &amp; EMS" list="SAFE-T">
+    <id xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="talkgroup" value="12722" protocol="APCO25"/>
+  </alias>
+  <alias name="Statewide junk" list="SAFE-T">
+    <id type="talkgroupRange" min="60000" max="60999" protocol="APCO25"/>
+    <id type="priority" priority="-1"/>
+  </alias>
+  <alias name="Deputy 3A365" list="SAFE-T"><id type="radio" value="2010651" protocol="APCO25"/></alias>
+  <alias name="Corrections" list="Cap+"><id type="talkgroup" value="1" protocol="DMR"/></alias>
+  <alias name="Empty" list="SAFE-T"/>
+  <channel system="SAFE-T" site="Elkhart" name="SAFE-T CC" enabled="true" order="1">
+    <alias_list_name>SAFE-T</alias_list_name>
+    <decode_configuration type="decodeConfigP25Phase1" modulation="C4FM" traffic_channel_pool_size="20"/>
+    <source_configuration type="sourceConfigTunerMultipleFrequency" frequency_rotation_delay="400" preferred_tuner="">
+      <frequency>851012500</frequency>
+      <frequency>851262500</frequency>
+    </source_configuration>
+  </channel>
+  <channel system="Corr" site="Jail" name="Cap+" enabled="false">
+    <alias_list_name>Cap+</alias_list_name>
+    <decode_configuration type="decodeConfigDMR"/>
+    <source_configuration type="sourceConfigTuner" frequency="460500000"/>
+  </channel>
+</playlist>

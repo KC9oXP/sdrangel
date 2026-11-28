@@ -87,6 +87,8 @@ public:
     const std::string& getSignallingText() const { return m_signallingText; }
     const std::string& getGrantText() const { return m_grantText; }
     const DSDP25Trunking& getTrunking() const { return m_trunking; }
+    //! Trunking events (grants, identity, patches) decoded since the last call
+    void takeTrunkingEvents(std::vector<DSDP25Trunking::Event>& events) { m_trunking.takeEvents(events); }
     //! The system (WACN, system ID, NAC) was learned from a Network Status Broadcast heard in the
     //! clear, none having been set
     bool isSystemLearned() const { return m_systemLearned; }

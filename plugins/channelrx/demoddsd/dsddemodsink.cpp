@@ -35,6 +35,7 @@
 #include "dsp/dspcommands.h"
 #include "dsp/dv/dvambe.h"
 #include "dsp/dv/dvframe.h"
+#include "dsp/dv/dvtrunking.h"
 #include "dsp/dv/dvbits.h"
 #include "feature/feature.h"
 #include "util/aprs.h"
@@ -50,6 +51,7 @@
 #include "dsdprotocolnxdn.h"
 #include "dsdprotocolm17.h"
 #include "dsdprotocolp25.h"
+#include "dsdprotocolp25p2.h"
 #include "dsdprotocoldpmr.h"
 #include "dsddemodsink.h"
 
@@ -83,6 +85,7 @@ DSDDemodSink::DSDDemodSink() :
     m_interpolatorDistance(0.0f),
     m_interpolatorDistanceRemain(0.0f),
     m_sampleCount(0),
+    m_trunkingStatusAt(0),
     m_myLatitude(0.0f),
     m_myLongitude(0.0f),
     m_hasMyPosition(false),
@@ -225,6 +228,8 @@ void DSDDemodSink::processBlock()
     for (const DSDProtocolEvent& event : m_demodulator.takeProtocolEvents()) {
         publishDVEvent(event);
     }
+
+    updateTrunking();
 
     m_iqBlock.clear();
 
@@ -2217,4 +2222,172 @@ QString DSDDemodSink::formatDStar() const
     }
 
     return text;
+}
+
+void DSDDemodSink::updateTrunking()
+{
+    // The P25 decoders keep their control channel events until taken: take them every block so
+    // they never pile up, whether or not a follower listens
+    std::vector<DSDP25Trunking::Event> p1Events;
+    std::vector<DSDP25Trunking::Event> p2Events;
+    const DSDProtocolP25 *p25 = dynamic_cast<const DSDProtocolP25*>(m_demodulator.getDecoder(DSDDemodulator::ProtocolP25));
+    const DSDProtocolP25P2 *p25p2 = dynamic_cast<const DSDProtocolP25P2*>(m_demodulator.getDecoder(DSDDemodulator::ProtocolP25P2));
+
+    if (p25) {
+        const_cast<DSDProtocolP25*>(p25)->takeTrunkingEvents(p1Events);
+    }
+    if (p25p2) {
+        const_cast<DSDProtocolP25P2*>(p25p2)->takeTrunkingEvents(p2Events);
+    }
+
+    if (!m_channel) {
+        return;
+    }
+
+    const bool statusDue = m_sampleCount - m_trunkingStatusAt >= 12000; // 0.25 s
+
+    if (p1Events.empty() && p2Events.empty() && !statusDue) {
+        return;
+    }
+
+    QList<ObjectPipe*> pipes;
+    MainCore::instance()->getMessagePipes().getMessagePipes(m_channel, "trunking", pipes);
+
+    if (pipes.isEmpty()) {
+        return;
+    }
+
+    QList<DVTrunkingEvent> out;
+
+    auto convert = [&](const DSDP25Trunking::Event& e, const char *protocol)
+    {
+        DVTrunkingEvent t;
+
+        switch (e.m_kind)
+        {
+        case DSDP25Trunking::Event::Grant: t.kind = DVTrunkingEvent::Grant; break;
+        case DSDP25Trunking::Event::GrantUpdate: t.kind = DVTrunkingEvent::GrantUpdate; break;
+        case DSDP25Trunking::Event::NetworkStatus: t.kind = DVTrunkingEvent::NetworkStatus; break;
+        case DSDP25Trunking::Event::SiteStatus: t.kind = DVTrunkingEvent::SiteStatus; break;
+        case DSDP25Trunking::Event::PatchAdd: t.kind = DVTrunkingEvent::PatchAdd; break;
+        case DSDP25Trunking::Event::PatchDelete: t.kind = DVTrunkingEvent::PatchDelete; break;
+        }
+
+        t.protocol = protocol;
+        t.frequencyHz = (qint64) std::llround(e.m_frequencyHz);
+        t.channel = e.m_channel;
+        t.slot = e.m_slot;
+        t.tdma = e.m_tdma;
+        t.talkgroup = e.m_talkgroup;
+        t.source = e.m_source;
+        t.group = e.m_group;
+        t.encrypted = e.m_encrypted;
+        t.emergency = e.m_emergency;
+        t.priority = e.m_priority;
+        t.wacn = e.m_wacn;
+        t.sysid = e.m_sysid;
+        t.rfss = e.m_rfss;
+        t.site = e.m_site;
+        // Phase 1 has its NAC in every NID, Phase 2 in the network status broadcasts
+        t.nac = e.m_nac >= 0 ? e.m_nac : ((p25 && (std::string(protocol) == "P25")) ? p25->getNAC() : -1);
+
+        for (int i = 0; i < 3; i++) {
+            t.members[i] = e.m_members[i];
+        }
+
+        t.text = QString::fromStdString(e.m_text);
+        out.append(t);
+    };
+
+    for (const auto& e : p1Events) {
+        convert(e, "P25");
+    }
+    for (const auto& e : p2Events) {
+        convert(e, "P25P2");
+    }
+
+    if (statusDue)
+    {
+        m_trunkingStatusAt = m_sampleCount;
+        const DSDDemodulator::Status& status = m_demodulator.getStatus();
+        DVTrunkingEvent t;
+        t.kind = DVTrunkingEvent::ChannelStatus;
+        t.locked = status.m_locked;
+        t.protocol = QString::fromStdString(status.m_protocol);
+
+        for (int i = 0; i < 2; i++) {
+            t.slotVoice[i] = (m_streams[i].m_lastVoiceSample >= 0) && (m_sampleCount - m_streams[i].m_lastVoiceSample < 24000);
+        }
+
+        const DSDProtocol *decoder = m_demodulator.getDecoder();
+
+        if (const DSDProtocolP25 *p1 = dynamic_cast<const DSDProtocolP25*>(decoder))
+        {
+            bool group;
+            uint32_t source, destination;
+
+            if (p1->getLinkControl(group, source, destination))
+            {
+                t.slotTalkgroup[0] = destination;
+                t.slotSource[0] = source;
+                t.group = group;
+            }
+
+            t.slotEncrypted[0] = p1->isEncrypted();
+            t.nac = p1->getNAC();
+        }
+        else if (const DSDProtocolP25P2 *p2 = dynamic_cast<const DSDProtocolP25P2*>(decoder))
+        {
+            for (int c = 0; c < 2; c++)
+            {
+                uint32_t source;
+                uint16_t group;
+
+                if (p2->getCall(c, source, group))
+                {
+                    t.slotTalkgroup[c] = group;
+                    t.slotSource[c] = source;
+                }
+
+                t.slotEncrypted[c] = p2->isEncrypted(c);
+            }
+        }
+        else if (const DSDProtocolDMR *dmr = dynamic_cast<const DSDProtocolDMR*>(decoder))
+        {
+            for (int c = 0; c < 2; c++)
+            {
+                const DSDProtocolDMR::LinkControl lc = dmr->getLinkControl(c);
+
+                if (lc.m_valid)
+                {
+                    t.slotTalkgroup[c] = lc.m_destination;
+                    t.slotSource[c] = lc.m_source;
+                    t.slotEncrypted[c] = lc.m_privacy;
+                }
+            }
+        }
+
+        out.append(t);
+    }
+
+    static constexpr int MaxQueueDepth = 256;
+
+    for (const ObjectPipe *pipe : pipes)
+    {
+        MessageQueue *queue = qobject_cast<MessageQueue*>(pipe->m_element);
+
+        if (!queue) {
+            continue;
+        }
+
+        for (const DVTrunkingEvent& t : out)
+        {
+            // A follower that stalls loses status reports first, never grants
+            if ((queue->size() >= MaxQueueDepth) && (t.kind == DVTrunkingEvent::ChannelStatus)) {
+                continue;
+            }
+
+            queue->push(MsgDVTrunking::create(m_channel, t));
+        }
+    }
 }

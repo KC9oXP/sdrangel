@@ -265,6 +265,7 @@ private:
     DSDDemodulator m_demodulator;
     std::vector<std::complex<float>> m_iqBlock;
     int64_t m_sampleCount;          //!< 48 kHz samples fed to the demodulator
+    int64_t m_trunkingStatusAt;     //!< Sample count of the last trunking channel status sent
     Stream m_streams[2];
     float m_myLatitude;
     float m_myLongitude;
@@ -388,6 +389,8 @@ private:
     void addAngel61HeardCallsign(uint64_t encodedCallsign);
     void sendAngel61Packet(const QString& text);
     void updateDataText();
+    //! Trunking: the control channel's grants and identity, and the channel's own state, to the "trunking" pipe
+    void updateTrunking();
     bool sendPositionToMap(const QString& name, const QString& label, const QString& text,
         double latitude, double longitude);
     void addDMRCallEvent(int slot, const QString& action, const DMRCallState& call, float durationSeconds = -1.0f);

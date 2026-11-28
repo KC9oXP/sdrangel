@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 /**
  * P25 trunking signalling shared by Phase 1 and Phase 2: the site and network identity and the
@@ -43,6 +44,36 @@ public:
         double m_spacingHz = 0.0;
         int m_slots = 1;        //!< Slots per carrier (2 or 4 for TDMA)
     };
+
+    //! A trunking event for followers (Trunk Tracker): grants, identity, patches
+    struct Event
+    {
+        enum Kind { Grant, GrantUpdate, NetworkStatus, SiteStatus, PatchAdd, PatchDelete };
+
+        Kind m_kind = Grant;
+        double m_frequencyHz = 0.0;     //!< Downlink frequency, 0 when the channel's identifier is not known yet
+        int m_channel = -1;
+        int m_slot = 0;                 //!< 0 FDMA, else TDMA slot 1..4
+        bool m_tdma = false;
+        uint32_t m_talkgroup = 0;       //!< Talkgroup (or target unit when not group, or supergroup for patches)
+        uint32_t m_source = 0;
+        bool m_group = true;
+        bool m_encrypted = false;
+        bool m_emergency = false;
+        int m_priority = 0;
+        uint32_t m_wacn = 0;
+        int m_sysid = -1;
+        int m_rfss = -1;
+        int m_site = -1;
+        int m_nac = -1;
+        uint32_t m_members[3] = { 0, 0, 0 };
+        std::string m_text;
+    };
+
+    //! The events decoded since the last call (moved out)
+    void takeEvents(std::vector<Event>& events) { events.insert(events.end(), m_events.begin(), m_events.end()); m_events.clear(); }
+    //! A channel's downlink frequency in Hz (0 when its identifier is not known), and its TDMA slot (0 for FDMA)
+    double channelFrequency(int channel, int& slot, bool& tdma) const;
 
     //! A Phase 1 TSBK: opcode (low 6 bits of b[0]), MFID (b[1]) and the 8 argument octets
     //! b[2..9]. Its text; grant set when it is a channel grant
@@ -74,8 +105,17 @@ private:
     int m_rfss = -1;
     int m_site = -1;
     int m_colourCode = -1;
+    std::vector<Event> m_events;
+    static constexpr size_t m_maxEvents = 512;  //!< Nobody draining: the oldest are dropped
 
     void setIdentifier(int iden, int channelType, bool tdmaType, uint32_t spacing, uint32_t base);
+    std::string parseTSBKText(const uint8_t *b, bool& grant);
+    std::string parseMCOText(const uint8_t *m, int len, bool& grant);
+    //! Queue a grant (or update) on channel; serviceOptions -1 when the message has none
+    void addGrant(Event::Kind kind, int channel, uint32_t talkgroup, uint32_t source, bool group, int serviceOptions);
+    void addEvent(const Event& event);
+    //! Give the events queued since index first the text of the message they came from
+    void setEventsText(size_t first, const std::string& text);
 };
 
 #endif // INCLUDE_DSDP25TRUNKING_H

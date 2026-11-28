@@ -161,6 +161,8 @@ else()
     message(STATUS "Not building freqdisplay (ENABLE_FEATURE_FREQDISPLAY=${ENABLE_FEATURE_FREQDISPLAY})")
 endif()
 
+add_subdirectory(trunktracker)
+
 if (ENABLE_FEATURE_MCPSERVER)
     add_subdirectory(mcpserver)
 else()
