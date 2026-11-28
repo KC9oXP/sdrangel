@@ -8,6 +8,8 @@ set(TT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(DSD ${SRC}/plugins/channelrx/demoddsd)
 set(DV ${SRC}/sdrbase/dsp/dv)
 include_directories(${TT} ${DSD} ${DV} ${SRC}/sdrbase ${SRC}/exports)
+# sdrbase sources are compiled into the tests, not imported from sdrbase.dll
+add_compile_definitions(sdrangel_STATIC)
 add_executable(test_controller test_controller.cpp ${TT}/trunktrackercontroller.cpp)
 add_executable(test_playlist test_playlist.cpp ${TT}/trunktrackerplaylist.cpp ${TT}/trunktrackercontroller.cpp)
 add_executable(test_trunking test_trunking.cpp ${DSD}/dsdp25trunking.cpp ${DV}/dvp25.cpp ${DV}/dvblockcode.cpp ${DV}/dvbits.cpp ${DV}/dvcrc.cpp ${DV}/dvreedsolomon.cpp ${DV}/dvconvolutional.cpp)
