@@ -53,11 +53,17 @@ jobs:
           echo "C:\Program Files (x86)\NSIS" >> "$GITHUB_PATH"
       - name: Install basic dependencies on Windows
         if: startsWith(matrix.config.os, 'windows')
+        shell: bash
         run: |
-          choco install ninja cmake nsis.install
+          # The Chocolatey feed is flaky: retry, and go on when the tools are already on the runner
+          for i in 1 2 3; do
+            choco install ninja cmake nsis.install && break
+            echo "choco install failed (attempt $i), retrying in 60 s"
+            sleep 60
+          done
           ninja --version
           cmake --version
-          makensis /VERSION
+          makensis -VERSION
       - name: Install MSVC on Windows
         if: startsWith(matrix.config.os, 'windows')
         uses: ilammy/msvc-dev-cmd@v1
